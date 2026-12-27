@@ -84,6 +84,8 @@ function playView() {
     label = 'LOCKED'; msg = `${esc(st.who)}${teams ? ` (${esc(ents[st.winner] || '')})` : ''} buzzed in first`;
   } else if (out) {
     label = 'OUT'; msg = teams ? 'Your team already answered this one' : 'You already answered this one';
+  } else if (st.reading) {
+    label = 'READY'; msg = 'Listen up! Buzzers open when the clue finishes';
   } else if (st.open) {
     cls = 'open'; label = 'BUZZ'; msg = st.clue ? `${esc(st.clue.cat)} for $${Number(st.clue.value).toLocaleString()}` : 'Buzz in!';
   } else if (!st.started) {
