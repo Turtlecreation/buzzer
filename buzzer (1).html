@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#07093a">
+<title>Buzzer</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Anton&family=Inter:wght@400;600;700&display=swap">
+<style>
+/* Phone buzzer for Jeopardy Night: one giant button, game-show blue and gold. */
+:root{--bg:#07093a;--ink:#f4f1e8;--blue:#0b1bb8;--gold:#ffcc33;--red:#e5484d;--green:#3fbf7f;--muted:#b9b8e0;--line:rgba(255,255,255,.16)}
+*{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
+html,body{height:100%}
+body{margin:0;background:radial-gradient(900px 500px at 50% -10%,#1a2aa8 0%,var(--bg) 60%) fixed,var(--bg);color:var(--ink);font:17px/1.45 Inter,system-ui,sans-serif;
+  padding:max(16px,env(safe-area-inset-top)) 16px max(16px,env(safe-area-inset-bottom));display:flex;flex-direction:column;min-height:100%;user-select:none;-webkit-user-select:none}
+h1{font:400 30px/1.05 Anton,Impact,sans-serif;color:var(--gold);margin:0}
+.top{display:flex;justify-content:space-between;align-items:baseline;gap:10px;margin-bottom:14px}
+.room{font-weight:700;color:var(--muted);font-size:14px;white-space:nowrap}
+.card{background:rgba(8,14,110,.85);border:2px solid var(--line);border-radius:16px;padding:18px}
+.card h2{font:400 24px/1.1 Anton,sans-serif;margin:0 0 10px}
+input{font:inherit;font-size:18px;width:100%;min-height:52px;border-radius:12px;border:2px solid var(--line);background:rgba(0,0,0,.4);color:var(--ink);padding:0 14px;margin:6px 0 12px;user-select:text;-webkit-user-select:text}
+button{font:inherit;font-weight:700;border:0;border-radius:12px;min-height:52px;padding:0 16px;background:rgba(255,255,255,.12);color:var(--ink);cursor:pointer;width:100%;margin:5px 0}
+button.pri{background:var(--gold);color:#1a1300}
+button.pick.on{background:var(--gold);color:#1a1300}
+button:focus-visible,input:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
+.note{color:var(--muted);font-size:15px}
+.err{color:#ffb3b5}
+.play{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;text-align:center}
+.who{font-weight:700;font-size:18px}.who small{display:block;color:var(--muted);font-weight:500;font-size:14px}
+#buzz{width:min(78vw,340px);height:min(78vw,340px);border-radius:50%;margin:0;font:400 clamp(40px,13vw,64px)/1 Anton,Impact,sans-serif;color:#fff;
+  background:radial-gradient(circle at 35% 30%,#8a8aa0,#4a4a5e 60%,#2c2c3a);box-shadow:0 12px 0 #1c1c28,0 20px 40px #0008;transition:transform .05s;touch-action:manipulation}
+#buzz.open{background:radial-gradient(circle at 35% 30%,#ff7a7e,#e5484d 55%,#a8242a);box-shadow:0 12px 0 #7a1418,0 20px 40px #0008}
+#buzz.open:active{transform:translateY(8px);box-shadow:0 4px 0 #7a1418,0 8px 20px #0008}
+#buzz.win{background:radial-gradient(circle at 35% 30%,#8ff0bd,#3fbf7f 55%,#1f7a4c);box-shadow:0 12px 0 #134d30,0 20px 40px #0008}
+#buzz.win{animation:pulse 1s ease-in-out infinite}
+@keyframes pulse{50%{transform:scale(1.04)}}
+@media (prefers-reduced-motion:reduce){#buzz.win{animation:none}}
+.status{font:600 20px/1.3 Inter,sans-serif;min-height:2.6em}
+.link{background:none;color:var(--muted);font-weight:600;min-height:44px;width:auto;text-decoration:underline}
+</style>
+</head>
+<body>
+<div class="top"><h1 id="title">Buzzer</h1><span class="room" id="room"></span></div>
+<div id="app"><p class="note">Loading…</p></div>
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script>
+{
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const store = { get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }, set(k, v) { try { localStorage.setItem(k, v); } catch (e) {} } };
+
+let room = (new URLSearchParams(location.search).get('room') || '').toUpperCase().replace(/[^A-Z]/g, '').slice(0, 6);
+let peer = null, conn = null, st = null, status = 'Connecting…', err = '';
+let me = { name: '', entity: null };
+let editing = false, retryT = null, lastWin = '', view = '';
+
+function loadMe() { try { const m = JSON.parse(store.get('jn-me-' + room)); if (m) me = m; } catch (e) {} }
+function saveMe() { store.set('jn-me-' + room, JSON.stringify(me)); }
+
+function roomView() {
+  return `<div class="card"><h2>Join a game</h2><p class="note">Type the 4-letter code shown on the TV.</p>
+  <input id="code" maxlength="6" autocapitalize="characters" autocomplete="off" placeholder="ABCD" aria-label="Room code">
+  <button class="pri" data-act="code">Join</button></div>`;
+}
+function joinView() {
+  const teams = st.mode === 'teams';
+  const ents = st.entities || [];
+  return `<div class="card"><h2>${teams ? 'Pick your team' : 'Who are you?'}</h2>
+  ${teams ? `<label class="note" for="nm">Your name</label><input id="nm" maxlength="20" value="${esc(me.name)}" placeholder="Your name" autocomplete="off">` : ''}
+  ${ents.length ? ents.map((e, i) => `<button class="pick ${me.entity === i ? 'on' : ''}" data-act="ent" data-i="${i}">${esc(e)}</button>`).join('') : '<p class="note">Waiting for the host to enter names…</p>'}
+  <p class="err" id="jerr">${esc(err)}</p>
+  <button class="pri" data-act="join" ${ents.length ? '' : 'disabled'}>Grab my buzzer</button></div>`;
+}
+function playView() {
+  const ents = st.entities || [], teams = st.mode === 'teams';
+  const ent = ents[me.entity] || '';
+  let cls = '', label = 'WAIT', msg = 'Waiting for the next question';
+  const out = (st.out || []).includes(me.entity);
+  if (st.winner === me.entity && st.winner != null) {
+    cls = 'win';
+    label = st.who === me.name || !teams ? 'YOU!' : 'TEAM!';
+    msg = teams && st.who !== me.name ? `${esc(st.who)} buzzed in for your team!` : 'You buzzed in first! Answer now.';
+  } else if (st.winner != null) {
+    label = 'LOCKED'; msg = `${esc(st.who)}${teams ? ` (${esc(ents[st.winner] || '')})` : ''} buzzed in first`;
+  } else if (out) {
+    label = 'OUT'; msg = teams ? 'Your team already answered this one' : 'You already answered this one';
+  } else if (st.open) {
+    cls = 'open'; label = 'BUZZ'; msg = st.clue ? `${esc(st.clue.cat)} for $${Number(st.clue.value).toLocaleString()}` : 'Buzz in!';
+  } else if (!st.started) {
+    msg = 'The game is about to start';
+  }
+  return `<div class="play"><div class="who">${esc(me.name || ent)}${teams ? `<small>${esc(ent)}</small>` : ''}</div>
+  <button id="buzz" class="${cls}" ${cls === 'open' ? '' : 'aria-disabled="true"'}>${label}</button>
+  <div class="status" aria-live="assertive">${msg}</div>
+  <button class="link" data-act="edit">Not you? Change player</button></div>`;
+}
+function render() {
+  $('#room').textContent = room ? 'Room ' + room : '';
+  if (st && st.title) { $('#title').textContent = st.title; document.title = st.title + ' buzzer'; }
+  const app = $('#app');
+  if (!room) { app.innerHTML = roomView(); return; }
+  if (!window.Peer) { app.innerHTML = `<div class="card"><h2>Can't load the buzzer</h2><p class="note">Check that this phone is online, then reload the page.</p></div>`; return; }
+  if (!st) { app.innerHTML = `<div class="card"><h2>${esc(status)}</h2>${err ? `<p class="err">${esc(err)}</p>` : '<p class="note">Looking for the game…</p>'}</div>`; return; }
+  const joined = me.ok && me.entity != null && me.entity < (st.entities || []).length && (st.mode !== 'teams' || me.name);
+  if (editing || !joined) { view = 'join'; app.innerHTML = joinView(); return; }
+  view = 'play'; app.innerHTML = playView();
+}
+
+function send(msg) { if (conn && conn.open) { try { conn.send(msg); } catch (e) {} } }
+function sendJoin() { if (me.ok && me.entity != null) send({ t: 'join', name: me.name, entity: me.entity }); }
+
+function connect() {
+  clearTimeout(retryT);
+  if (!window.Peer || !room) return;
+  if (!peer || peer.destroyed) {
+    peer = new Peer();
+    peer.on('open', () => openConn());
+    peer.on('disconnected', () => { try { peer.reconnect(); } catch (e) {} });
+    peer.on('error', (e) => {
+      if (e.type === 'peer-unavailable') { status = 'Game not found'; err = `No game is running with code ${room}. Check the code on the TV.`; st = null; render(); }
+      else { status = 'Reconnecting…'; }
+      retryT = setTimeout(() => { if (!conn || !conn.open) openConn(); }, 3000);
+    });
+  } else if (peer.open) openConn();
+}
+function openConn() {
+  if (!peer || !peer.open) return;
+  if (conn) { try { conn.close(); } catch (e) {} }
+  conn = peer.connect('jnbuzz-' + room.toLowerCase(), { reliable: true });
+  conn.on('open', () => { status = 'Connected'; err = ''; sendJoin(); });
+  conn.on('data', (d) => {
+    if (!d || d.t !== 'state') return;
+    const winKey = d.winner != null ? (d.clue ? d.clue.cat + d.clue.value : '') + d.who : '';
+    if (winKey && winKey !== lastWin && d.winner === me.entity) { try { navigator.vibrate && navigator.vibrate([120, 60, 120]); } catch (e) {} }
+    lastWin = winKey;
+    const sameEnts = st && JSON.stringify(st.entities) === JSON.stringify(d.entities) && st.mode === d.mode;
+    st = d;
+    // Don't redraw the join form while someone is typing, unless the choices changed.
+    if (view === 'join' && sameEnts) return;
+    render();
+  });
+  conn.on('close', () => { st = null; status = 'Reconnecting…'; render(); retryT = setTimeout(openConn, 2000); });
+  conn.on('error', () => {});
+}
+
+// Buzz on touch-down, not on release, so the fastest finger wins.
+document.addEventListener('pointerdown', (e) => {
+  const b = e.target.closest('#buzz');
+  if (!b || !b.classList.contains('open')) return;
+  e.preventDefault();
+  send({ t: 'buzz' });
+  b.classList.remove('open');
+  b.textContent = '…';
+  try { navigator.vibrate && navigator.vibrate(40); } catch (er) {}
+});
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-act]'); if (!b) return;
+  const a = b.dataset.act;
+  if (a === 'code') {
+    const v = ($('#code').value || '').toUpperCase().replace(/[^A-Z]/g, '');
+    if (v.length < 4) return;
+    room = v; history.replaceState(null, '', '?room=' + room); loadMe(); connect(); render();
+  }
+  if (a === 'ent') {
+    const nmIn = $('#nm'); if (nmIn) me.name = nmIn.value.trim();
+    me.entity = +b.dataset.i; me.ok = false;
+    render();
+  }
+  if (a === 'join') {
+    const nmIn = $('#nm');
+    if (nmIn) me.name = nmIn.value.trim();
+    if (me.entity == null) { err = 'Tap your name first.'; render(); return; }
+    if (st.mode === 'teams' && !me.name) { err = 'Type your name first.'; render(); return; }
+    if (st.mode !== 'teams') me.name = st.entities[me.entity];
+    err = ''; editing = false; me.ok = true; saveMe(); sendJoin(); render();
+  }
+  if (a === 'edit') { editing = true; render(); }
+});
+document.addEventListener('input', (e) => { if (e.target.id === 'nm') me.name = e.target.value; });
+document.addEventListener('visibilitychange', () => { if (!document.hidden && (!conn || !conn.open)) connect(); });
+
+loadMe();
+render();
+connect();
+}
+</script>
+</body>
+</html>
