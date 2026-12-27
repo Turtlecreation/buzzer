@@ -52,7 +52,9 @@ const store = { get(k) { try { return localStorage.getItem(k); } catch (e) { ret
 let room = (new URLSearchParams(location.search).get('room') || '').toUpperCase().replace(/[^A-Z]/g, '').slice(0, 6);
 let peer = null, conn = null, st = null, status = 'Connecting…', err = '';
 let me = { name: '', entity: null };
-let editing = false, retryT = null, lastWin = '', view = '';
+let editing = false, retryT = null, lastWin = '', view = '', gen = 0;
+// A stable id for this phone, so the host can recognise it after it reconnects.
+let cid = store.get('jn-cid'); if (!cid) { cid = Math.random().toString(36).slice(2) + Date.now().toString(36); store.set('jn-cid', cid); }
 
 function loadMe() { try { const m = JSON.parse(store.get('jn-me-' + room)); if (m) me = m; } catch (e) {} }
 function saveMe() { store.set('jn-me-' + room, JSON.stringify(me)); }
@@ -109,14 +111,14 @@ function render() {
 }
 
 function send(msg) { if (conn && conn.open) { try { conn.send(msg); } catch (e) {} } }
-function sendJoin() { if (me.ok && me.entity != null) send({ t: 'join', name: me.name, entity: me.entity }); }
+function sendJoin() { if (me.ok && me.entity != null) send({ t: 'join', name: me.name, entity: me.entity, cid }); }
 
 function connect() {
   clearTimeout(retryT);
   if (!window.Peer || !room) return;
   if (!peer || peer.destroyed) {
     peer = new Peer();
-    peer.on('open', () => openConn());
+    peer.on('open', () => { if (!conn || !conn.open) openConn(); });
     peer.on('disconnected', () => { try { peer.reconnect(); } catch (e) {} });
     peer.on('error', (e) => {
       if (e.type === 'peer-unavailable') { status = 'Game not found'; err = `No game is running with code ${room}. Check the code on the TV.`; st = null; render(); }
@@ -127,10 +129,17 @@ function connect() {
 }
 function openConn() {
   if (!peer || !peer.open) return;
-  if (conn) { try { conn.close(); } catch (e) {} }
-  conn = peer.connect('jnbuzz-' + room.toLowerCase(), { reliable: true });
-  conn.on('open', () => { status = 'Connected'; err = ''; sendJoin(); });
-  conn.on('data', (d) => {
+  clearTimeout(retryT);
+  // Each connection gets a number; events from an older, replaced connection are ignored.
+  // (Before, closing the old one triggered a retry that closed the new one, over and over.)
+  const my = ++gen;
+  const old = conn; conn = null;
+  if (old) { try { old.close(); } catch (e) {} }
+  const c = peer.connect('jnbuzz-' + room.toLowerCase(), { reliable: true });
+  conn = c;
+  c.on('open', () => { if (my !== gen) return; status = 'Connected'; err = ''; sendJoin(); });
+  c.on('data', (d) => {
+    if (my !== gen) return;
     if (!d || d.t !== 'state') return;
     const winKey = d.winner != null ? (d.clue ? d.clue.cat + d.clue.value : '') + d.who : '';
     if (winKey && winKey !== lastWin && d.winner === me.entity) { try { navigator.vibrate && navigator.vibrate([120, 60, 120]); } catch (e) {} }
@@ -141,8 +150,13 @@ function openConn() {
     if (view === 'join' && sameEnts) return;
     render();
   });
-  conn.on('close', () => { st = null; status = 'Reconnecting…'; render(); retryT = setTimeout(openConn, 2000); });
-  conn.on('error', () => {});
+  c.on('close', () => {
+    if (my !== gen) return;
+    status = 'Reconnecting…'; clearTimeout(retryT); retryT = setTimeout(openConn, 2000);
+    // Keep showing the last screen for a moment instead of flashing a "reconnecting" page.
+    setTimeout(() => { if (my === gen && (!conn || !conn.open)) { st = null; render(); } }, 2500);
+  });
+  c.on('error', () => {});
 }
 
 // Buzz on touch-down, not on release, so the fastest finger wins.
@@ -179,7 +193,12 @@ document.addEventListener('click', (e) => {
   if (a === 'edit') { editing = true; render(); }
 });
 document.addEventListener('input', (e) => { if (e.target.id === 'nm') me.name = e.target.value; });
-document.addEventListener('visibilitychange', () => { if (!document.hidden && (!conn || !conn.open)) connect(); });
+// Coming back to the page: reconnect once, quietly, only if the connection is gone.
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) return;
+  if (peer && peer.disconnected && !peer.destroyed) { try { peer.reconnect(); } catch (e) {} }
+  if (!conn || !conn.open) { clearTimeout(retryT); retryT = setTimeout(() => { if (!conn || !conn.open) connect(); }, 300); }
+});
 
 loadMe();
 render();
