@@ -29,12 +29,16 @@ button:focus-visible,input:focus-visible{outline:3px solid var(--gold);outline-o
 .who{font-weight:700;font-size:18px}.who small{display:block;color:var(--muted);font-weight:500;font-size:14px}
 #buzz{width:min(78vw,340px);height:min(78vw,340px);border-radius:50%;margin:0;font:400 clamp(40px,13vw,64px)/1 Anton,Impact,sans-serif;color:#fff;
   background:radial-gradient(circle at 35% 30%,#8a8aa0,#4a4a5e 60%,#2c2c3a);box-shadow:0 12px 0 #1c1c28,0 20px 40px #0008;transition:transform .05s;touch-action:manipulation}
-#buzz.open{background:radial-gradient(circle at 35% 30%,#ff7a7e,#e5484d 55%,#a8242a);box-shadow:0 12px 0 #7a1418,0 20px 40px #0008}
-#buzz.open:active{transform:translateY(8px);box-shadow:0 4px 0 #7a1418,0 8px 20px #0008}
-#buzz.win{background:radial-gradient(circle at 35% 30%,#8ff0bd,#3fbf7f 55%,#1f7a4c);box-shadow:0 12px 0 #134d30,0 20px 40px #0008}
+/* Green means "you can buzz now". Gold means "you got in first". */
+#buzz.open{background:radial-gradient(circle at 35% 30%,#8ff0bd,#2fbf6f 55%,#17783f);box-shadow:0 12px 0 #0e4a27,0 20px 40px #0008}
+#buzz.open:active{transform:translateY(8px);box-shadow:0 4px 0 #0e4a27,0 8px 20px #0008}
+#buzz.win{background:radial-gradient(circle at 35% 30%,#ffe9a3,#ffcc33 55%,#b88a00);box-shadow:0 12px 0 #6e5200,0 20px 40px #0008;color:#1a1300}
 #buzz.win{animation:pulse 1s ease-in-out infinite}
 @keyframes pulse{50%{transform:scale(1.04)}}
 @media (prefers-reduced-motion:reduce){#buzz.win{animation:none}}
+#buzz.late{background:radial-gradient(circle at 35% 30%,#a9a9c8,#6b6b8e 60%,#3e3e58);box-shadow:0 12px 0 #26263a,0 20px 40px #0008}
+#buzz.late:active{transform:translateY(8px);box-shadow:0 4px 0 #26263a,0 8px 20px #0008}
+.status small{font-weight:500;font-size:16px;color:var(--muted)}
 .status{font:600 20px/1.3 Inter,sans-serif;min-height:2.6em}
 .link{background:none;color:var(--muted);font-weight:600;min-height:44px;width:auto;text-decoration:underline}
 </style>
@@ -78,12 +82,19 @@ function playView() {
   const ent = ents[me.entity] || '';
   let cls = '', label = 'WAIT', msg = 'Waiting for the next question';
   const out = (st.out || []).includes(me.entity);
+  const sec = (ms) => (ms / 1000).toFixed(2) + 's';
   if (st.winner === me.entity && st.winner != null) {
     cls = 'win';
     label = st.who === me.name || !teams ? 'YOU!' : 'TEAM!';
     msg = teams && st.who !== me.name ? `${esc(st.who)} buzzed in for your team!` : 'You buzzed in first! Answer now.';
+    if (st.mine && st.mine.first && st.mine.react != null) msg += `<br><small>${sec(st.mine.react)} after it opened</small>`;
+    else if (st.mine && !st.mine.first) msg += `<br><small>You were ${sec(st.mine.behind)} behind</small>`;
   } else if (st.winner != null) {
-    label = 'LOCKED'; msg = `${esc(st.who)}${teams ? ` (${esc(ents[st.winner] || '')})` : ''} buzzed in first`;
+    // Someone else got it. You can still tap to see how close you were.
+    cls = st.lateOk ? 'late' : '';
+    label = st.mine ? '+' + sec(st.mine.behind) : (st.lateOk ? 'TAP' : 'LOCKED');
+    msg = `${esc(st.who)}${teams ? ` (${esc(ents[st.winner] || '')})` : ''} buzzed in first`;
+    if (st.mine) msg += `<br><small>You were ${sec(st.mine.behind)} behind</small>`;
   } else if (out) {
     label = 'OUT'; msg = teams ? 'Your team already answered this one' : 'You already answered this one';
   } else if (st.reading) {
@@ -94,7 +105,7 @@ function playView() {
     msg = 'The game is about to start';
   }
   return `<div class="play"><div class="who">${esc(me.name || ent)}${teams ? `<small>${esc(ent)}</small>` : ''}</div>
-  <button id="buzz" class="${cls}" ${cls === 'open' ? '' : 'aria-disabled="true"'}>${label}</button>
+  <button id="buzz" class="${cls}" ${cls === 'open' || cls === 'late' ? '' : 'aria-disabled="true"'}>${label}</button>
   <div class="status" aria-live="assertive">${msg}</div>
   <button class="link" data-act="edit">Not you? Change player</button></div>`;
 }
@@ -162,10 +173,10 @@ function openConn() {
 // Buzz on touch-down, not on release, so the fastest finger wins.
 document.addEventListener('pointerdown', (e) => {
   const b = e.target.closest('#buzz');
-  if (!b || !b.classList.contains('open')) return;
+  if (!b || !(b.classList.contains('open') || b.classList.contains('late'))) return;
   e.preventDefault();
   send({ t: 'buzz' });
-  b.classList.remove('open');
+  b.classList.remove('open', 'late');
   b.textContent = '…';
   try { navigator.vibrate && navigator.vibrate(40); } catch (er) {}
 });
